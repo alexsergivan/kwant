@@ -82,19 +82,34 @@ pub(super) struct Kept {
     pub(super) waited: Option<Arc<ParkedTurn>>,
 }
 
+/// How long a turn waits for accounts that are out: until the first is back, and until `second` when it
+/// meets a limit again (`profiles::GlobalPlan::second_out_until`).
+#[derive(Clone, Copy)]
+pub(super) struct Back {
+    pub(super) first: DateTime<Utc>,
+    pub(super) second: DateTime<Utc>,
+}
+
+/// One account, or a budget: there is one time.
+impl From<DateTime<Utc>> for Back {
+    fn from(at: DateTime<Utc>) -> Self {
+        Self { first: at, second: at }
+    }
+}
+
 /// Parks the turn that just hit a usage limit, if it can be retried: not one that waited
 /// twice, a discussion round, a no-tools turn or one with its own approval options (`no_park`, see
 /// `TurnOpts::no_limit_wait`), and in a chat the retry can find again that isn't an outside person's.
-/// Returns the line for the notice.
+/// Returns the line for the notice, and when it runs.
 pub(super) async fn park(
     scope: &TurnScope,
     kwant: &Kwant,
     prompt: &str,
     no_park: bool,
     kept: Kept,
-    retry_at: Option<DateTime<Utc>>,
-) -> Option<String> {
-    park_for(scope, kwant, prompt, no_park, kept, retry_at, USAGE_LIMIT).await
+    back: Option<Back>,
+) -> Option<(String, DateTime<Utc>)> {
+    park_for(scope, kwant, prompt, no_park, kept, back, USAGE_LIMIT).await
 }
 
 /// Whether the routine whose run `run` is runs again by `until`: that run then does this one's work,
@@ -135,10 +150,10 @@ pub(super) async fn park_for(
     prompt: &str,
     no_park: bool,
     kept: Kept,
-    retry_at: Option<DateTime<Utc>>,
+    back: Option<Back>,
     reason: &'static str,
-) -> Option<String> {
-    let at = retry_at?;
+) -> Option<(String, DateTime<Utc>)> {
+    let Back { first: at, second } = back?;
     let Kept { delegation_id, marks, waited } = kept;
     if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
@@ -158,24 +173,24 @@ pub(super) async fn park_for(
     let db = &scope.state.db;
     if reason == "bot_budget" {
         let Some(row) = db.park_marked(marks, &turn).await.ok()? else {
-            return Some("⏳ Held with the earlier message: it runs when the bot can start new work again.".into());
+            return Some(("⏳ Held with the earlier message: it runs when the bot can start new work again.".into(), at));
         };
         tracing::info!(kwant = %kwant.id, parked = %row.id, "turn held: the bot is paused at its monthly budget");
         scope.state.scheduler_wake.notify_one();
-        return Some(format!("⏳ Held: it runs when {} can start new work again.", kwant.name));
+        return Some((format!("⏳ Held: it runs when {} can start new work again.", kwant.name), at));
     }
     // Boxed: a turn's future is large already (#1262)
     let limited = match &waited {
-        Some(w) => Box::pin(db.park_limited_again(marks, &turn, w.created_at, answers_it)).await,
+        Some(w) => Box::pin(db.park_limited_again(marks, &turn, second, w.created_at, answers_it)).await,
         None => Box::pin(db.park_limited(marks, &turn, |row| answers_it(row, prompt))).await,
     };
     // The row may run earlier than before
     scope.state.scheduler_wake.notify_one();
     let row = match limited {
         Ok(Limited::Parked(row)) => row,
-        Ok(Limited::Joined) => {
+        Ok(Limited::Joined(at)) => {
             tracing::info!(kwant = %kwant.id, retry_at = %at, "turn kept with the chat's earlier message until the usage limit resets");
-            return Some(ALREADY_SET.into());
+            return Some((ALREADY_SET.into(), at));
         }
         Ok(Limited::Not) => {
             tracing::info!(kwant = %kwant.id, "turn not kept for the usage limit's reset: something else waits in its chat");
@@ -186,11 +201,12 @@ pub(super) async fn park_for(
             return None;
         }
     };
+    let at = row.retry_at;
     tracing::info!(kwant = %kwant.id, parked = %row.id, retry_at = %at, "turn parked until the usage limit resets");
     if let Some(d) = &row.delegation_id {
         emit_delegation(&scope.state, d).await;
     }
-    Some(retry_line_for(&scope.state, at).await)
+    Some((retry_line_for(&scope.state, at).await, at))
 }
 
 /// Sends a hand-off's record again after its parked retry was set or ran, so its card in the

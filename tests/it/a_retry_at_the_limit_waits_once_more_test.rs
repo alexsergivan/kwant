@@ -9,6 +9,7 @@ use kwnt::db::parked::{ParkedTurn, ANOTHER, SECOND_WAIT};
 use kwnt::drivers::engines::EngineId;
 use kwnt::profiles::{FailClass, ProviderFailure};
 use kwnt::server::parked;
+use kwnt::server::profile_turn::{all_out_line, clock_text};
 use serde_json::json;
 
 const OUT: &str = "Every model is out until ";
@@ -124,6 +125,47 @@ async fn a_new_message_gives_the_row_another_go() {
     its_time_comes(&env, &row(&env).await).await;
     assert!(!said(&env, 5).await[4].contains(PROMISE));
     assert!(waiting(&env).await.is_empty());
+}
+
+/// One account is back in an hour, or so kwant assumes, and the other in three days. The first wait is for
+/// the first of them, the second for the one that named its time, as no try follows.
+#[tokio::test]
+async fn the_second_wait_lasts_until_an_account_is_back() {
+    let env = setup().await;
+    let mut ids = Vec::new();
+    for (name, priority) in [("Work", 1), ("Personal", 2)] {
+        let body = json!({"engine": "claude", "name": name, "kind": "cli_home", "is_default": priority == 1, "priority": priority});
+        let (s, v) = call(&env.app, "POST", "/api/profiles", Some(body)).await;
+        assert!(s.is_success(), "{v}");
+        ids.push(v["id"].as_str().unwrap().to_string());
+    }
+    let (s, v) = call(&env.app, "PATCH", "/api/profiles/prf_system_claude", Some(json!({"enabled": false}))).await;
+    assert!(s.is_success(), "{v}");
+    let last = Utc::now() + Duration::days(3);
+    env.state.db.record_profile_failure(&ids[1], "quota", Some(last)).await.unwrap();
+    let near = |at: chrono::DateTime<Utc>, hours: i64| (at - Utc::now() - Duration::hours(hours)).num_minutes().abs() < 5;
+    let plants = "Water the plants QUOTAONCE:rwolast QUOTARESET:3600";
+    sent(&env, plants, 1).await;
+    let first = row(&env).await;
+    assert!(near(first.retry_at, 1), "{first:?}");
+
+    its_time_comes(&env, &first).await;
+    let line = said(&env, 2).await.remove(1);
+    let second = row(&env).await;
+    assert!(near(second.retry_at, 72) && second.marks == SECOND_WAIT, "{second:?}");
+    assert!(line.starts_with(&all_out_line(&clock_text(&env.state, last).await)), "the time of this wait: {line}");
+
+    // A new message is told the first account's time, and the row runs then
+    sent(&env, "And the weather?", 3).await;
+    let both = row(&env).await;
+    assert!(near(both.retry_at, 1) && both.marks == 0, "{both:?}");
+    its_time_comes(&env, &both).await;
+    said(&env, 4).await;
+    let again = row(&env).await;
+    assert!(near(again.retry_at, 72) && again.prompt == together(&[plants, "And the weather?"]), "{again:?}");
+    its_time_comes(&env, &again).await;
+    assert!(!said(&env, 5).await[4].contains(PROMISE));
+    assert!(waiting(&env).await.is_empty(), "there is no third");
 }
 
 /// A message is under way as the retry starts: it meets the limit first and opens a row of its own.

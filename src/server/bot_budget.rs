@@ -359,7 +359,7 @@ pub(super) async fn gate(
     let context = scope.context_id(speaker);
     tracing::info!(context = %context, kwant = %speaker.id, month = %b.month, "bot budget: turn held");
     let held = if parkable && !quiet {
-        super::parked::park_for(scope, speaker, prompt, false, kept, Some(b.resets_at), "bot_budget").await
+        super::parked::park_for(scope, speaker, prompt, false, kept, Some(b.resets_at.into()), "bot_budget").await
     } else {
         None
     };
