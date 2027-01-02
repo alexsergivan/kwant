@@ -24,7 +24,7 @@ async fn bot(env: &Env) -> Kwant {
 
 /// What claude gets back when it asks kwant about one call of `tool` in `folder`: whether it may
 /// run, and the card kwant showed, answered with `answer`.
-async fn asked(env: &Env, folder: &Path, tool: &str, input: Value, answer: ApprovalDecision) -> (bool, Option<Value>) {
+pub async fn asked(env: &Env, folder: &Path, tool: &str, input: Value, answer: ApprovalDecision) -> (bool, Option<Value>) {
     let turn = uuid::Uuid::new_v4().to_string();
     let scope = kwnt::server::continuity::SelfScope { kwant_id: env.a.clone(), kwant_name: "A".into(), turn_id: Some(turn.clone()), ..Default::default() };
     let (_, token) = mcp_runtime::prepare_turn_with_self(&env.state, &bot(env).await, Some(turn.clone()), Some(folder.to_path_buf()), Some(scope)).await.unwrap();
@@ -63,7 +63,7 @@ async fn asked(env: &Env, folder: &Path, tool: &str, input: Value, answer: Appro
     (text.contains(r#""behavior":"allow""#), card)
 }
 
-fn folder(env: &Env) -> std::path::PathBuf {
+pub fn folder(env: &Env) -> std::path::PathBuf {
     let dir = env.tmp.path().join("work");
     std::fs::create_dir_all(dir.join("x")).unwrap();
     std::fs::write(dir.join("a.json"), "{}").unwrap();
@@ -142,6 +142,11 @@ async fn an_always_allow_doesnt_cover_it() {
 
 #[tokio::test]
 async fn a_late_always_allow_covers_that_one_call() {
+    late_always("Bash", "mkdir .claude").await;
+}
+
+/// A late "Always allow" on the card of `tool` with `command` lets that call run once and keeps nothing.
+pub async fn late_always(tool: &str, command: &str) {
     let env = setup().await;
     let folder = folder(&env);
     env.state.db.set_kwant_approvals(&env.a, "ask").await.unwrap();
@@ -162,10 +167,10 @@ async fn a_late_always_allow_covers_that_one_call() {
         kwant_id: env.a.clone(),
         kwant_name: "A".into(),
         turn_id: "t-late".into(),
-        tool_name: "Bash".into(),
+        tool_name: tool.into(),
         server: String::new(),
-        tool: "Bash".into(),
-        arguments: json!({"command": "mkdir .claude"}),
+        tool: tool.into(),
+        arguments: json!({"command": command}),
         builtin: Some(BuiltinCall { cwd: Some(folder.display().to_string()), outside_folder: false }),
         smart: None,
         payment: None,
@@ -180,7 +185,7 @@ async fn a_late_always_allow_covers_that_one_call() {
     };
     let reply = mcp_runtime::resume_late_approval(&env.state, &id, ApprovalDecision::AlwaysAllowSession, "always_allowed", None).await.unwrap();
     assert_eq!(reply["resolved"], json!(true), "{reply}");
-    assert!(!env.state.broker.is_allowed_for_session(&env.a, &env.a, "Bash").await, "nothing is remembered");
+    assert!(!env.state.broker.is_allowed_for_session(&env.a, &env.a, tool).await, "nothing is remembered");
     assert!(reply.get("grant_saved").is_none(), "not for the bot either: {reply}");
     // That one call may run once, unless the turn that went on is already over; then it asks again
     approver.decide(req.clone()).await;

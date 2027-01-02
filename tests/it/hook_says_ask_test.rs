@@ -263,6 +263,15 @@ async fn a_change_to_tool_settings_asks_in_the_approval_and_in_the_hook() {
     }
 }
 
+/// Also one that only looks: kwnt's rules read bash.
+#[tokio::test]
+async fn a_powershell_command_asks_in_the_approval_and_in_the_hook() {
+    let turn = Turn::start(false, Default::default()).await;
+    let calls = ["Get-ChildItem", "ls", "git status", "Set-Content a.txt x"].map(|c| ("PowerShell", json!({"command": c, "description": "Work"})));
+    turn.both("powershell_reason", json!("ask"), &calls).await;
+    assert_eq!(turn.hook("Bash", &json!({"command": "ls"})).await, Value::Null, "bash is as before");
+}
+
 /// The one reason that is about the task and not about the call: the approval asks, the hook says nothing.
 #[tokio::test]
 async fn a_bots_tier_asks_in_the_approval_only() {

@@ -8,10 +8,15 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Why the Bash call in PreToolUse payload `msg` may not run in a turn whose bot works in `folder`;
+/// Whether claude's tool `tool` runs a command, in bash or in PowerShell.
+pub fn runs_a_command(tool: &Value) -> bool {
+    tool == "Bash" || tool == super::builtin_tools::POWERSHELL
+}
+
+/// Why the command in PreToolUse payload `msg` may not run in a turn whose bot works in `folder`;
 /// `None` when it may, and for every other tool and event. Reads the disk, never git.
 pub fn refusal(folder: Option<&Path>, msg: &Value) -> Option<String> {
-    if msg["hook_event_name"] != "PreToolUse" || msg["tool_name"] != "Bash" {
+    if msg["hook_event_name"] != "PreToolUse" || !runs_a_command(&msg["tool_name"]) {
         return None;
     }
     let (folder, at) = elsewhere(folder?, msg["cwd"].as_str()?)?;
@@ -110,6 +115,20 @@ mod tests {
         assert!(!why.contains(r"\\?\"), "{why}");
         assert_eq!(why.matches(". ").count(), 1, "one sentence, then that nothing ran: {why}");
         assert!(refusal(Some(&repo), &bash(dir(tree.join("src")))).is_some(), "deeper in it");
+    }
+
+    #[test]
+    fn a_powershell_command_keeps_to_the_bots_folder_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = dir(tmp.path().join("bot"));
+        let run = |tool: &str, cwd: &Path| {
+            let mut msg = bash(cwd);
+            msg["tool_name"] = json!(tool);
+            refusal(Some(&folder), &msg)
+        };
+        assert!(run("PowerShell", tmp.path()).is_some());
+        assert_eq!(run("PowerShell", &folder), None);
+        assert_eq!(run("Read", tmp.path()), None, "a tool that runs no command");
     }
 
     #[test]

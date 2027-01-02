@@ -54,6 +54,17 @@ pub(crate) const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "Noteboo
 /// answer from before it, kept under one tool's own name, still covers only that tool.
 pub const ANY_FILE: &str = "any file";
 
+/// claude's shell on Windows without Git's bash. kwnt's rules read bash, so none of them speaks for
+/// a command in it: each one asks the person ([`powershell_reason`]), in every approvals mode.
+pub const POWERSHELL: &str = "PowerShell";
+/// The card's one-line reason. Product copy is Mira's.
+pub const POWERSHELL_REASON: &str = "kwant can't check PowerShell commands, so each one asks, even with approvals off. Once Git for Windows is installed, your usual rules apply.";
+
+/// Why a call to one of claude's own tools always asks because of the shell it runs in, or `None`.
+pub fn powershell_reason(tool: &str) -> Option<&'static str> {
+    (tool == POWERSHELL).then_some(POWERSHELL_REASON)
+}
+
 /// Whether `tool` is a built-in tool kwnt knows (a Skill Foundry draft may list only those).
 pub fn known(tool: &str) -> bool {
     LOOKUP_TOOLS.contains(&tool) || READ_TOOLS.contains(&tool) || WRITE_TOOLS.contains(&tool) || matches!(tool, "Bash" | "KillShell")
@@ -425,13 +436,14 @@ Glob or Grep. Nothing ran.";
 /// and it doesn't pass [`super::shell_risk::reads_only`] in that folder; that also refuses a
 /// `git push` or `git commit` run there. A command that names one and runs git at all is
 /// [`LinkedCall::Git`], read-only subcommands included. Best effort for Bash, like the folder checks it sits
-/// next to: a command that reaches a linked folder without naming it isn't caught.
+/// next to: a command that reaches a linked folder without naming it isn't caught. A
+/// [`POWERSHELL`] command that names one is a write, whatever it does there.
 pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[PathBuf]) -> LinkedCall {
     if linked.is_empty() {
         return LinkedCall::None;
     }
     let home = dirs::home_dir();
-    if tool == "Bash" {
+    if tool == "Bash" || tool == POWERSHELL {
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");
         for l in linked {
             if !names_folder(command, l, home.as_deref()) {
@@ -440,7 +452,8 @@ pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[P
             if runs_git(command) {
                 return LinkedCall::Git(l.clone());
             }
-            if !super::shell_risk::reads_only(command, l) {
+            // The reading rules are bash's: a PowerShell command that names the folder may write there
+            if tool == POWERSHELL || !super::shell_risk::reads_only(command, l) {
                 return LinkedCall::Write(l.clone());
             }
         }
@@ -1504,6 +1517,34 @@ mod tests {
         assert_eq!(bash(format!("cd {} && git commit -am x", linked.display())), git);
         assert_eq!(bash("cd ../engine-core && touch x".into()), write, "named by its own name");
         assert_eq!(bash("cargo build".into()), LinkedCall::None);
+    }
+
+    #[test]
+    fn a_powershell_command_that_names_a_linked_folder_doesnt_run() {
+        let (tmp, ws) = folder();
+        let linked = tmp.path().join("engine-core");
+        std::fs::create_dir_all(&linked).unwrap();
+        let linked = linked.canonicalize().unwrap();
+        let l = std::slice::from_ref(&linked);
+        let run = |c: &str| linked_call(POWERSHELL, &json!({"command": c}), Some(&ws), l);
+        for command in ["Set-Content ..\\engine-core\\a.txt x", "Get-Content ../engine-core/a.txt", "cat ..\\ENGINE-CORE\\a.txt"] {
+            assert_eq!(run(command), LinkedCall::Write(linked.clone()), "{command}");
+        }
+        assert_eq!(run("cd ..\\engine-core; git status"), LinkedCall::Git(linked.clone()));
+        assert_eq!(run("Get-ChildItem"), LinkedCall::None, "left to the card");
+        assert_eq!(linked_call(POWERSHELL, &json!({"command": "cat ../engine-core/a.txt"}), Some(&ws), &[]), LinkedCall::None, "not linked");
+    }
+
+    #[test]
+    fn powershell_has_no_verdict_but_ask() {
+        let (_tmp, ws) = folder();
+        for command in ["Get-ChildItem", "ls", "git status", "echo hi"] {
+            let input = json!({"command": command});
+            assert_eq!(decide(POWERSHELL, &input, Some(&ws)), BuiltinDecision::Ask { outside_folder: false }, "{command}");
+            assert!(matches!(smart_verdict(POWERSHELL, &input, Some(&ws)), SmartVerdict::Ask(_)), "{command}");
+            assert!(!only_looks(POWERSHELL, &input, Some(&ws), &[], Path::new("/nowhere")), "{command}");
+        }
+        assert_eq!((powershell_reason(POWERSHELL), powershell_reason("Bash")), (Some(POWERSHELL_REASON), None));
     }
 
     #[cfg(unix)]

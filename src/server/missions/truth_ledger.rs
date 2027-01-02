@@ -95,6 +95,7 @@ const OUTSIDE_TOOLS: &[&str] = &[
     "WebFetch",
     "WebSearch",
     "Bash",
+    crate::mcp::builtin_tools::POWERSHELL,
     "Task",
     "Agent",
     "web_search",
