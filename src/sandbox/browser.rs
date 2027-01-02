@@ -218,6 +218,14 @@ fn cut_short(error: BrowserError) -> BrowserError {
     }
 }
 
+/// The answer of a run of [`PAYMENT_SIGNALS_JS`].
+fn signals_of(res: Value) -> Result<Value, BrowserError> {
+    if let Some(err) = res.get("exceptionDetails") {
+        return Err(BrowserError::Protocol(format!("payment check failed: {}", err["text"])));
+    }
+    Ok(res["result"]["value"].clone())
+}
+
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
 /// open shadow roots and same-origin iframes), topmost first. After them it lists, at most 40 of
 /// each, controls that show only on hover (opacity 0 or visibility hidden inside a shown card: a
@@ -895,6 +903,11 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     }
     return x > 0 && y > 0;
   }
+  function frameSignal(el) {
+    var host = '';
+    try { host = new URL(tagOf(el) === 'OBJECT' ? el.data : el.src, location.href).hostname; } catch (e) {}
+    return { host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) };
+  }
   // closed: the frames in view whose document this can't read, by their place in `frames`
   var cards = 0, frames = [], closed = [], walked = new Set();
   function walk(root) {
@@ -911,12 +924,10 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       try {
         inside = get(el, 'shadowRoot');
         if (FRAME.test(tagOf(el))) {
-          var host = '';
-          try { host = new URL(tagOf(el) === 'OBJECT' ? el.data : el.src, location.href).hostname; } catch (e) {}
           inside = documentIn(el);
           if (shown(el)) {
             if (!inside && frames.length < 40 && holdsAField(el)) closed.push({ at: frames.length, el: el });
-            frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
+            frames.push(frameSignal(el));
           }
         } else if (isCard(el) && shown(el)) cards++;
       } catch (e) {
@@ -1015,12 +1026,19 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') kind = 'field';
     // Such a box or dropdown may be a button in all but name, so it is judged as one
     if (made && kind !== 'field' && !get(el, 'isContentEditable') && role !== 'textbox') kind = 'button';
-    var f = formOf(el), action = '', formCard = false;
+    var f = formOf(el), action = '', formCard = false, formFrames = [];
     if (f) {
       var a = get(el, 'getAttribute') && run(el, 'getAttribute', 'formaction') ? get(el, 'formAction') : address(f, 'action');
       action = String(a || '');
       var inputs = Element.prototype.querySelectorAll.call(f, 'input');
-      for (var i = 0; i < inputs.length; i++) if (or(true, function () { return isCard(inputs[i]); })) { formCard = true; break; }
+      // For an upload, a file field named like a card (`credit_card_statement`) is no card field
+      var upload = tag === 'INPUT' && t === 'file';
+      for (var i = 0; i < inputs.length; i++) if (or(true, function () { return isCard(inputs[i]) && !(upload && get(inputs[i], 'type') === 'file'); })) { formCard = true; break; }
+      // For an upload only (see `upload_reason`): a card field may be in a frame of the form
+      if (upload) {
+        var framed = Element.prototype.querySelectorAll.call(f, 'iframe, frame, object, embed');
+        for (var j = 0; j < framed.length && formFrames.length < 40; j++) if (or(false, function () { return shown(framed[j]); })) formFrames.push(frameSignal(framed[j]));
+      }
     }
     // What typing fills in rather than presses; a label stands for its control
     var held = tag === 'LABEL' ? get(el, 'control') : el, takesText = false;
@@ -1029,7 +1047,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(get(held, 'type')) < 0;
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && get(held, 'isContentEditable'));
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, form_frames: formFrames, card_field: isCard(el), made_name: !!made, takes_text: takesText,
       enter_sends_to: or([], function () { return enterSendsTo(el, f); }), enter_looks_up: or(false, function () { return looksUp(el, f); }),
       enter_presses: or([''], function () { return pressedByEnter(el, f); }) };
   }
@@ -1037,6 +1055,9 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   if (needle === true) {
     if (!asked || !asked.form) return null;
     target = describe(asked.el);
+  } else if (needle && needle.nodeType === 1) {
+    // The open picker's field (see `upload_signals`)
+    target = describe(needle);
   } else if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
     var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
@@ -2304,15 +2325,20 @@ impl BrowserController {
         self.downloads.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.open_chooser()
     }
 
+    /// The open file picker's place, for the payment check before an upload.
+    pub fn open_picker(&self) -> Option<super::browser_downloads::Picker> {
+        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.picker()
+    }
+
     /// Answers the currently open chooser on this session with `files`. Refuses with a plain
-    /// message if no download/chooser connection is running (the session was never configured)
-    /// or no picker is open.
-    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>) -> Result<Vec<String>, super::browser_downloads::UploadFailed> {
+    /// message if no download/chooser connection is running (the session was never configured),
+    /// no picker is open, or the open one isn't `picker` ([`Self::open_picker`]'s serial).
+    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>, picker: u64) -> Result<Vec<String>, super::browser_downloads::UploadFailed> {
         let center = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(center) = center else {
             return Err("This session isn't set up to answer file pickers yet.".into());
         };
-        center.answer_chooser(local, files).await
+        center.answer_chooser(local, files, picker).await
     }
 
     /// The person's control for one live view. Refused with [`BrowserError::HeldByPerson`] while
@@ -3396,13 +3422,33 @@ impl BrowserController {
         Ok(page)
     }
 
+    /// [`Self::step_signals`] with the open picker's own field as the element a step lands on, and
+    /// the frames shown in its form as `target.form_frames`. Reads only. `Ok(None)`: the field is
+    /// gone, or it is in another site's frame, which has a process of its own that this can't read.
+    pub async fn upload_signals(&self, picker: &super::browser_downloads::Picker) -> Result<Option<Value>, BrowserError> {
+        const GROUP: &str = "kwnt_picker";
+        let world = json!({ "frameId": picker.frame_id, "worldName": CONTROLS_WORLD });
+        let world = match self.send_cdp_command("Page.createIsolatedWorld", world).await {
+            Err(BrowserError::Protocol(why)) if why.contains("No frame for given id") => return Ok(None),
+            world => world?,
+        };
+        let node = json!({ "backendNodeId": picker.backend_node_id, "executionContextId": world["executionContextId"], "objectGroup": GROUP });
+        let node = match self.send_cdp_command("DOM.resolveNode", node).await {
+            // The page removed the field: nothing can be handed over, and the handover says so
+            Err(BrowserError::Protocol(why)) if why.contains("No node with given id") => return Ok(None),
+            node => node?,
+        };
+        let field = &node["object"]["objectId"];
+        let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
+        let call = json!({ "objectId": field, "functionDeclaration": script, "arguments": [{ "objectId": field }], "returnByValue": true });
+        let res = self.send_cdp_command("Runtime.callFunctionOn", call).await;
+        let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        signals_of(res?).map(Some)
+    }
+
     async fn look_for_payment(&self, needle: &Value) -> Result<Value, BrowserError> {
         let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self.run_on_controls(&format!("({script})({needle})")).await?;
-        if let Some(err) = res.get("exceptionDetails") {
-            return Err(BrowserError::Protocol(format!("payment check failed: {}", err["text"])));
-        }
-        Ok(res["result"]["value"].clone())
+        signals_of(self.run_on_controls(&format!("({script})({needle})")).await?)
     }
 
     /// Adds to `page["frames"]` where the frames in `page["closed"]` really are. A page sees only the

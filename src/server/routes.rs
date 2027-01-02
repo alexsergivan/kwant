@@ -8808,6 +8808,11 @@ pub struct InteractPayload {
     /// folder) or a chat attachment id, answering the currently open file picker.
     #[serde(default)]
     pub files: Option<Vec<String>>,
+    /// upload: the picker the payment check was about
+    /// ([`open_picker`](crate::sandbox::BrowserController::open_picker)'s serial). kwnt's own,
+    /// never read from a request.
+    #[serde(skip)]
+    pub picker: u64,
 }
 
 pub async fn interact_sandbox(
@@ -9430,10 +9435,12 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
-    Json(payload): Json<InteractPayload>,
+    Json(mut payload): Json<InteractPayload>,
     caller: UploadCaller<'_>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
+    // Read before the look: an upload's files go to this picker and no later one
+    payload.picker = ctrl.open_picker().map_or(0, |p| p.serial);
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
     let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
     if check == super::continuity::ActCheck::Unread {
@@ -9721,7 +9728,7 @@ pub async fn act_sandbox_allowed(
                         match resolve_upload_files(&state, &workspace, local, &files, caller).await {
                             Ok(resolved) => {
                                 let requested = resolved.len();
-                                ctrl.answer_upload(local, resolved).await.map(|names| {
+                                ctrl.answer_upload(local, resolved, payload.picker).await.map(|names| {
                                     let mut message = format!(
                                         "Gave the page {}. Check the page shows it before you go on.",
                                         names.join(", ")
