@@ -308,6 +308,7 @@ fn request_tail(msgs: &[Message]) -> &[Message] {
 
 /// When the person's last message of their own was written: their answer on a teammate's card, or Done
 /// or Skip on a step, carries on the request it was asked for. `None` when it isn't in `msgs`.
+#[allow(dead_code)]
 fn since_asked(msgs: &[Message]) -> Option<DateTime<Utc>> {
     let on_a_card = |m: &Message| ["question_answer", "human_step_reply"].contains(&meta_of(m)["kind"].as_str().unwrap_or(""));
     msgs.iter().rev().find(|m| crate::drivers::from_person(m) && !on_a_card(m)).and_then(|m| m.created_at)
@@ -378,13 +379,6 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         if question_open(state, lead, &d.thread_id).await || super::delegation::waits_for_the_person(state, d).await {
             return Verdict::Moving;
         }
-    }
-    // push-on-asks-goes-on: the person has answered a teammate, who is going on with it. This reply was
-    // written without that, and the lead gets a turn with what comes of it
-    let asked = since_asked(&msgs);
-    let of_this_request = |d: &&crate::db::threads::Delegation| d.continue_lead && asked.is_none_or(|s| d.created_at >= s);
-    if delegations.iter().filter(of_this_request).any(|d| super::delegation::answer_at_work(state, d)) {
-        return Verdict::Moving;
     }
     // Monthly bot budget or the space's spend stop: nothing runs until the person lifts it
     if super::bot_budget::held(state, &lead.id).await.is_some() || super::spend_stop::held(state, &lead.space_id).await.is_some() {
