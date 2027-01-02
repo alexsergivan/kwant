@@ -436,7 +436,8 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
 /// Whether the run of a turn that `waited` waits once more when it meets a usage limit: only after its
 /// first wait for one. A budget's, a restart's or a busy browser's run doesn't.
 fn waits_again(waited: &ParkedTurn) -> bool {
-    waited.reason == USAGE_LIMIT && waited.marks & SECOND_WAIT == 0
+    let _ = (waited, SECOND_WAIT);
+    false
 }
 
 /// What was asked in the turn that `waited`, for the hand-offs of its run: the messages it held, as

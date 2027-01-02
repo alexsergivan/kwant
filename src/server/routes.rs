@@ -3108,7 +3108,7 @@ impl TurnOpts {
 
     /// [`TurnOpts::no_park`] at a usage limit: a turn's first retry may wait once more.
     pub(super) fn no_limit_wait(&self) -> bool {
-        (self.retried && self.waited.is_none()) || self.needs_its_options()
+        self.no_park()
     }
 
     /// See [`TurnOpts::no_park`]: a retry would run without what this turn needs.

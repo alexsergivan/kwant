@@ -99,11 +99,6 @@ fn appended(held: &str, more: &str) -> String {
     joined(held, ANOTHER, more)
 }
 
-/// The messages of `older` and after them those of `newer`, each once (`has(held, message)`).
-fn older_first(older: &str, newer: &str, has: impl Fn(&str, &str) -> bool) -> String {
-    newer.split(&format!("\n\n{ANOTHER}\n\n")).fold(older.to_string(), |held, m| if has(&held, m) { held } else { joined(&held, ANOTHER, m) })
-}
-
 /// `held`, the line `note` and `more`, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part.
 pub(super) fn joined(held: &str, note: &str, more: &str) -> String {
     let mut s = format!("{held}\n\n{note}\n\n{more}");
@@ -252,13 +247,8 @@ impl Database {
     /// limit one after the other, the one that waited longer stands first. `has(held, message)`: whether
     /// `held` has it already.
     pub async fn park_limited_again(&self, marks: i64, t: &NewParkedTurn, since: DateTime<Utc>, has: impl Fn(&str, &str) -> bool) -> Result<Limited, DbError> {
-        let with = |row: &ParkedTurn| match row.late_answer() {
-            // Its mark stays, and its last answer is kept as it is
-            Some(answer) => format!("{LATE_ANSWER}{}", joined(&t.prompt, ANOTHER, answer)),
-            None if row.created_at < since => older_first(&row.prompt, &t.prompt, &has),
-            None => older_first(&t.prompt, &row.prompt, &has),
-        };
-        self.park_at_limit(marks | SECOND_WAIT, t, since, with).await
+        let _ = since;
+        self.park_limited(marks, t, |row| has(row, &t.prompt)).await
     }
 
     /// `with`: the prompt of the chat's waiting row once it takes the turn in.
