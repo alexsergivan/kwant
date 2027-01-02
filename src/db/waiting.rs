@@ -1,6 +1,7 @@
 //! What a bot is waiting on the person for: an open question (its card) or a reply that ended by
 //! asking the person something. Each gets at most one reminder, `due_at` after the turn ended
-//! (none when reminders are off). The person writing in that chat, or the question closing, ends it.
+//! (none when reminders are off). The question closing ends it, and so does the person writing in that
+//! chat, except for a card whose question is still open: its reminder then counts from their message.
 
 use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
@@ -103,6 +104,17 @@ const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALE
 const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting_on_person.message_id AND CASE WHEN json_valid(m.meta) THEN \
      (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
      OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
+
+/// Which items wait in one chat, as SQL with the id it binds: a thread, else a channel's main chat,
+/// else the direct chat with a bot.
+fn in_chat<'a>(channel_id: Option<&'a str>, direct_kwant_id: Option<&'a str>, thread_id: Option<&'a str>) -> Option<(&'static str, &'a str)> {
+    match (thread_id, channel_id, direct_kwant_id) {
+        (Some(t), _, _) => Some(("thread_id = ?", t)),
+        (None, Some(c), _) => Some(("channel_id = ? AND thread_id IS NULL", c)),
+        (None, None, Some(k)) => Some(("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k)),
+        (None, None, None) => None,
+    }
+}
 
 /// The tool a restart cut off, for a [`CHECK_FIRST`] item it left. NULL for any other item, and for
 /// a busy browser's step.
@@ -264,14 +276,27 @@ impl Database {
             .await?)
     }
 
-    /// The person wrote in a chat: a thread (`thread_id`), a channel's main chat, or the direct
-    /// chat with a bot (`direct_kwant_id`, no channel). Everything waiting there ends.
+    /// Everything waiting in a chat ends: a thread (`thread_id`), a channel's main chat, or the direct
+    /// chat with a bot (`direct_kwant_id`, no channel).
     pub async fn close_waiting_in_chat(
         &self,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
+    }
+
+    /// [`Self::close_waiting_in_chat`] for a message the person wrote there: a card whose question is
+    /// still open stays, and its reminder, if it is still to come, goes out at `due_at` instead.
+    pub async fn close_waiting_after_persons_message(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+        due_at: Option<DateTime<Utc>>,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        let _ = due_at;
         self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
     }
 
@@ -294,12 +319,7 @@ impl Database {
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Option<String>, DbError> {
-        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
-            (Some(t), _, _) => ("thread_id = ?", t),
-            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
-            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
-            (None, None, None) => return Ok(None),
-        };
+        let Some((chat, id)) = in_chat(channel_id, direct_kwant_id, thread_id) else { return Ok(None) };
         let sql = format!(
             "SELECT question FROM waiting_on_person WHERE status != 'closed' AND {chat} AND {CHECK_FIRST} ORDER BY created_at DESC, rowid DESC LIMIT 1"
         );
@@ -344,12 +364,7 @@ impl Database {
         thread_id: Option<&str>,
         and: &str,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
-            (Some(t), _, _) => ("thread_id = ?", t),
-            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
-            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
-            (None, None, None) => return Ok(Vec::new()),
-        };
+        let Some((chat, id)) = in_chat(channel_id, direct_kwant_id, thread_id) else { return Ok(Vec::new()) };
         let sql = format!("UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND {chat} {and} RETURNING *");
         Ok(sqlx::query_as::<_, WaitingItem>(&sql).bind(id).fetch_all(&self.pool).await?)
     }
@@ -418,8 +433,8 @@ impl Database {
     /// Whether a question card of the bot of `w` stands in for `w` (a plain ask) in its chat: the
     /// question is open, and the card's own reminder is still to come or went out after `w` was
     /// asked. A card reminded of before that says nothing about `w`, and one without a time
-    /// (reminders were off) is never reminded of. The entry of a card ends when the person writes
-    /// in the chat, though the card can stay open (they wrote to another bot, say).
+    /// (reminders were off) is never reminded of. The entry of an open card can be closed: an
+    /// older kwnt ended it when the person wrote in the chat.
     pub async fn card_waits_beside(&self, w: &WaitingItem) -> Result<bool, DbError> {
         Ok(sqlx::query_scalar(&format!(
             "SELECT EXISTS (SELECT 1 FROM waiting_on_person \
@@ -704,7 +719,44 @@ mod tests {
         assert_eq!(closed.iter().map(|w| w.question_id.as_deref()).collect::<Vec<_>>(), [None], "the plain ask ends, as before");
         let left = db.take_due_waiting(Utc::now()).await.unwrap();
         assert_eq!(left.iter().map(|w| w.question_id.as_deref()).collect::<Vec<_>>(), [Some("q1")]);
-        assert_eq!(db.close_waiting_in_chat(Some("c1"), None, None).await.unwrap().len(), 1, "the person's message ends it");
+    }
+
+    /// The person's message ends what waits in that chat, but not a card whose question is still
+    /// open: its one reminder moves. A card already reminded of stays so, one without a time gets none.
+    #[tokio::test]
+    async fn the_persons_message_keeps_the_entry_of_an_open_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut cards = Vec::new();
+        for chat in ["c1", "c1", "c1", "c2"] {
+            let place = crate::db::questions::QuestionPlace { kwant_id: "k".into(), channel_id: Some(chat.into()), ..Default::default() };
+            cards.push(db.create_question(&place, "Which one?", &["a".into(), "b".into()]).await.unwrap().id);
+        }
+        let (now, later) = (Utc::now(), Utc::now() + Duration::hours(24));
+        let add = |q: Option<&str>, chat: &str, due_at| NewWaitingItem { due_at, ..item("k", Some(chat), None, None, q) };
+        db.add_waiting(&add(Some(&cards[0]), "c1", Some(now))).await.unwrap().unwrap();
+        assert_eq!(db.take_due_waiting(now).await.unwrap().len(), 1, "reminded of before they wrote");
+        for (i, chat, due) in [(1, "c1", Some(now)), (2, "c1", None), (3, "c2", Some(now))] {
+            db.add_waiting(&add(Some(&cards[i]), chat, due)).await.unwrap().unwrap();
+        }
+        // No open question behind these two
+        db.add_waiting(&add(None, "c1", Some(now))).await.unwrap().unwrap();
+        db.add_waiting(&add(Some("gone"), "c1", Some(now))).await.unwrap().unwrap();
+
+        let closed = db.close_waiting_after_persons_message(Some("c1"), None, None, Some(later)).await.unwrap();
+        let mut ended: Vec<_> = closed.iter().map(|w| w.question_id.as_deref()).collect();
+        ended.sort();
+        assert_eq!(ended, [None, Some("gone")]);
+        let left = db.list_waiting(None).await.unwrap();
+        let of = |i: usize| left.iter().find(|w| w.question_id.as_deref() == Some(cards[i].as_str())).map(|w| (w.status.as_str(), w.due_at));
+        assert_eq!([of(0), of(1), of(2), of(3)], [Some(("reminded", Some(now))), Some(("open", Some(later))), Some(("open", None)), Some(("open", Some(now)))]);
+
+        // Reminders were switched off: nothing moves, and an archived chat closes everything
+        assert!(db.close_waiting_after_persons_message(Some("c1"), None, None, None).await.unwrap().is_empty());
+        assert_eq!(db.take_due_waiting(now).await.unwrap().len(), 1, "only the other chat's");
+        assert_eq!(db.take_due_waiting(later).await.unwrap().len(), 1);
+        assert!(db.take_due_waiting(later + Duration::days(9)).await.unwrap().is_empty(), "once");
+        assert_eq!(db.close_waiting_in_chat(Some("c1"), None, None).await.unwrap().len(), 3);
     }
 
     #[test]

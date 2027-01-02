@@ -1,7 +1,8 @@
 //! Follow-ups on what a bot waits for from the person. When a turn ends waiting (an open question
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
-//! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
-//! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
+//! `waiting_follow_up_hours` later (default 24, 0 = none). The question closing cancels it, and so does
+//! the person writing in that chat, except for a card that is still open after their message: its
+//! reminder then counts from that message. The scheduler sends it once: a short note in the same chat and a
 //! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. What a bot
 //! asks in a later reply replaces what the person was already reminded of, if it is a different
 //! question; the same question again changes nothing, and a `Blocked: …` line only gives way to
@@ -130,8 +131,10 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
     }
 }
 
-/// The person wrote in a chat: nothing there waits on them any more. A message a bot sent there
-/// (`from_person` false) leaves what asks the person to check a step first.
+/// The person wrote in a chat: nothing there waits on them any more but the cards that are still open,
+/// whose reminder now counts from this message (an answer they typed closes its card later in the
+/// send). A message a bot sent there (`from_person` false) leaves every card, and what asks the person
+/// to check a step first.
 pub async fn person_wrote(
     state: &AppState,
     channel_id: Option<&str>,
@@ -140,7 +143,9 @@ pub async fn person_wrote(
     from_person: bool,
 ) {
     let rows = if from_person {
-        state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await
+        let hours = follow_up_hours(state).await;
+        let due_at = (hours > 0).then(|| Utc::now() + Duration::hours(hours));
+        state.db.close_waiting_after_persons_message(channel_id, direct_kwant_id, thread_id, due_at).await
     } else {
         state.db.close_waiting_after_bot_message(channel_id, direct_kwant_id, thread_id).await
     }
