@@ -980,18 +980,23 @@ async fn turn_token_bot(state: &AppState, token: &str) -> Option<String> {
 }
 
 /// Why this caller may not dismiss `q`; `None` for the person (no bearer, or the API token) and
-/// for the bot that asked it (its live turn token). Any other bearer gets a 403: another bot's
-/// turn token, and one that is no live turn's and not the API token (an ended turn's, a made-up
-/// one), so a bot can't dismiss a question it didn't ask (#653, Rigel). The app and the desktop
-/// app send no bearer; Telegram cancels in-process, not through this route.
+/// for the bot that asked it in a turn (a live turn token of that bot, this turn's or a later one's).
+/// Any other bearer gets a 403: another bot's turn token, and one that is no live turn's and not the
+/// API token (an ended turn's, a made-up one), so a bot can't dismiss a question it didn't ask (#653,
+/// Rigel). A question without a turn is kwant's own ([`ask_without_waiter`]): it only carries the
+/// bot's name, so it is the person's alone to dismiss. The app and the desktop app send no bearer;
+/// Telegram cancels in-process, not through this route.
 async fn cancel_refusal(state: &AppState, headers: &HeaderMap, q: &Question) -> Option<Response> {
     for token in super::mcp_suggest::presented_tokens(headers) {
         let allowed = match turn_token_bot(state, token).await {
-            Some(bot) => bot == q.kwant_id,
+            Some(bot) => bot == q.kwant_id && q.turn_id.is_some(),
             None => state.api_token.matches(token),
         };
         if !allowed {
-            let msg = "only the person or the bot that asked can dismiss this question";
+            let msg = match q.turn_id {
+                Some(_) => "only the person or the bot that asked can dismiss this question",
+                None => "only the person can dismiss this question",
+            };
             return Some((StatusCode::FORBIDDEN, Json(json!({ "error": msg, "code": "not_the_asker" }))).into_response());
         }
     }
@@ -999,7 +1004,8 @@ async fn cancel_refusal(state: &AppState, headers: &HeaderMap, q: &Question) -> 
 }
 
 /// `POST /api/questions/:id/cancel`: the person, or the bot that asked, dismisses the question; a
-/// waiting turn carries on without an answer. Another bot gets a 403 ([`cancel_refusal`]).
+/// waiting turn carries on without an answer. Another bot gets a 403, and so does every bot on a
+/// question of kwant's own ([`cancel_refusal`]).
 pub async fn cancel(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Response {
     let q = match load(&state, &id).await {
         Ok(q) => q,
@@ -1027,6 +1033,7 @@ pub async fn cancel(State(state): State<AppState>, Path(id): Path<String>, heade
 
 /// Saves one open question with its card in `place`, with no turn waiting on it: an answer on the
 /// card, in the chat or elsewhere is taken by whoever asked (see [`super::dev::tickets::hooks`]).
+/// `place` has no `turn_id`: that is how [`cancel_refusal`] knows the question is kwant's own.
 /// `None` when it couldn't be saved (too long, too many open).
 pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_name: &str, question: &str, choices: &[String], reason: QuestionReason<'_>) -> Option<Question> {
     let created = state
