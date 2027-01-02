@@ -578,6 +578,30 @@ async fn a_bots_post_answers_no_open_findings() {
     assert_eq!(t.turns_on(&STEPS), [1, 1, 0]);
 }
 
+/// Another bot's ordinary reply asks something: the person's "yes" is for that bot and fixes nothing.
+#[tokio::test]
+async fn a_yes_to_another_bots_question_answers_no_open_findings() {
+    let t = on_the_last_review("rruother", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "The branch is gone.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    let asks = kwnt::db::models::NewMessage {
+        channel_id: Some(t.chat.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: t.env.b.clone(),
+        text: "Can I delete the old branch?".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    t.env.state.db.insert_message(&asks).await.unwrap();
+    t.say("yes").await;
+    t.still_waits(&card, "yes", "The branch is gone.").await;
+    t.answer(&card, json!({"text": "cover the retry"})).await;
+    t.until("Looking at it now.").await;
+    assert_eq!(t.turns_on(&STEPS), [1, 1, 0]);
+}
+
 #[tokio::test]
 async fn a_question_on_the_card_keeps_it() {
     let t = on_the_last_review("rruqcard", "superpowers", "never", "review", &[ONE_CRITICAL, "It is the one in b.rs.", "Looking at it now."]).await;
