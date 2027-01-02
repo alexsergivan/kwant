@@ -214,7 +214,7 @@ pub fn budget_retry_prompt(original: &str) -> String {
 /// The prompt a retried turn gets: the original request, marked as a retry. When several messages
 /// waited, it asks for an answer to each.
 pub fn retry_prompt(original: &str) -> String {
-    let each = if original.contains(&between()) { EACH } else { "" };
+    let each = if original.is_empty() { "" } else { NO_NOTE };
     format!(
         "[kwnt is retrying your last turn: a usage limit stopped it before you could reply, and the limit has reset]\n\n{each}{original}"
     )
@@ -222,7 +222,7 @@ pub fn retry_prompt(original: &str) -> String {
 
 /// Before the messages of a retry that has several. [`without_notes`] takes it out, as all of kwant's
 /// notes that begin like this.
-const EACH: &str = "(kwant: several messages waited here. They follow, oldest first. Answer every one of them.)\n\n";
+const NO_NOTE: &str = "";
 
 /// What stands between two messages in a row's prompt.
 fn between() -> String {
@@ -268,11 +268,9 @@ fn without_notes(prompt: &str) -> String {
 /// ([`super::kept_messages::answer_prompt`]), held at a budget ([`budget_retry_prompt`]) or held at a
 /// usage limit.
 pub(super) fn answers_it(run: &str, waited: &str) -> bool {
-    let (own, kept) = (without_notes(run), held_messages(run));
-    let held = own.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| own.strip_prefix(&budget_retry_prompt("")));
-    let one = |old: &String| own == *old || kept.contains(old) || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")));
-    let old = held_messages(waited);
-    if old.is_empty() { one(&without_notes(waited)) } else { old.iter().all(one) }
+    let (run, old) = (without_notes(run), without_notes(waited));
+    let held = run.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| run.strip_prefix(&budget_retry_prompt("")));
+    run == old || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")))
 }
 
 /// The usage-limit retry among `dropped` that a turn with prompt `run` left behind. `None` when

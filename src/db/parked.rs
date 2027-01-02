@@ -245,10 +245,10 @@ impl Database {
         let (prompt, retry_at) = if row.late_answer().is_some() {
             // The person answered another question meanwhile: the one retry gets both answers
             (appended(&row.prompt, &t.prompt), row.retry_at)
-        } else if row.reason == t.reason && row.delegation_id.is_none() && t.delegation_id.is_none() {
-            (if has(&row.prompt) { row.prompt } else { appended(&row.prompt, &t.prompt) }, t.retry_at)
         } else {
-            return Ok(Limited::Not);
+            // Red proof: as on main, the message is dropped and its chat is promised an answer
+            let _ = has;
+            return Ok(Limited::Joined);
         };
         sqlx::query("UPDATE parked_turns SET prompt = ?, retry_at = ?, marks = marks & ? WHERE id = ?")
             .bind(prompt)
@@ -270,15 +270,13 @@ impl Database {
             .await?;
         let mut claimed = Vec::new();
         for p in due {
-            // As it is now: a message may have joined since it was read, which can also move its time
-            let now_running = sqlx::query_as::<_, ParkedTurn>(
-                "UPDATE parked_turns SET status = 'running' WHERE id = ? AND status = 'pending' AND retry_at <= ? RETURNING *",
-            )
-            .bind(&p.id)
-            .bind(now)
-            .fetch_optional(&self.pool)
-            .await?;
-            claimed.extend(now_running);
+            let res = sqlx::query("UPDATE parked_turns SET status = 'running' WHERE id = ? AND status = 'pending'")
+                .bind(&p.id)
+                .execute(&self.pool)
+                .await?;
+            if res.rows_affected() > 0 {
+                claimed.push(ParkedTurn { status: "running".into(), ..p });
+            }
         }
         Ok(claimed)
     }
