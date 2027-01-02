@@ -1,0 +1,32 @@
+name: Shells on Windows (throwaway)
+on:
+  push:
+    branches: [vega-lab-windows-shells-5]
+permissions:
+  contents: read
+jobs:
+  shells:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cli: ['2.1.358', '2.1.296', '2.1.138']
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          npm install -g "@anthropic-ai/claude-code@${{ matrix.cli }}"
+          $exe = Get-ChildItem (npm root -g) -Recurse -Filter claude.exe | Select-Object -First 1 -ExpandProperty FullName
+          "CLI=$exe" >> $env:GITHUB_ENV
+          "PY=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+          Get-ChildItem C:\Windows\System32\bash.exe -ErrorAction SilentlyContinue
+          & git --exec-path
+      - name: With Git
+        run: '& $env:PY shells-5b.py $env:CLI git'
+      - name: Without Git
+        run: |
+          Move-Item 'C:\Program Files\Git' C:\away
+          & $env:PY shells-5b.py $env:CLI
