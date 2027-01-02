@@ -1046,6 +1046,14 @@ mod tests {
         let (c, why) = kwant_cause("Every model is out until 11:44 UTC; I'll answer then.").unwrap();
         assert_eq!((c, why.as_str()), ("usage_limit", "Every model was out of usage, so no bot could look at it. Use Look now after 11:44 UTC."));
         assert_eq!(kwant_cause("Every model is out until 09:05 CET.").unwrap().1, "Every model was out of usage, so no bot could look at it. Use Look now after 09:05 CET.");
+        // a-limit-names-its-day: with the day, at its longest (a zone that only has a number)
+        for at in ["Mon 4 Jan, 15:00 CET", "Wed 30 Sep, 15:00 +1245"] {
+            for said in [super::super::profile_turn::all_out_line(at), super::super::profile_turn::all_out_no_promise(at)] {
+                for said in [format!("{said} {}", super::super::profile_turn::ADD_ACCOUNT_HINT), said] {
+                    assert_eq!(kwant_cause(&said).unwrap().1, format!("Every model was out of usage, so no bot could look at it. Use Look now after {at}."), "{said}");
+                }
+            }
+        }
         let (c, why) = kwant_cause("⚠️ [Ann] The claude account \"Work\" is out of usage. Add another account …").unwrap();
         assert_eq!(c, "usage_limit");
         assert!(why.ends_with("Use Look now once the limit resets."), "{why}");

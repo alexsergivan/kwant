@@ -44,7 +44,7 @@ card_art: avatar:user
   <li><strong>The same kind of model.</strong> On another engine, the turn uses that engine's model of the same tier. A Custom API account uses a model its server offers.</li>
   <li><strong>One quiet line.</strong> Under the bot's name, the reply says once per outage what happened, for example "Claude is out until 03:00 · answered on Codex (GPT-6.1)".</li>
   <li><strong>A limit message is never the reply.</strong> A line like "You've hit your session limit · resets 3am (Europe/Berlin)" counts as the account running out, with its reset time. It's never saved as the bot's answer.</li>
-  <li><strong>When every account is out,</strong> the message waits for the earliest reset, and the chat says "Every model is out until 03:00 CET; I'll answer then." The time is in your saved time zone, with its abbreviation.</li>
+  <li><strong>When every account is out,</strong> the message waits for the earliest reset, and the chat says "Every model is out until 03:00 CET; I'll answer then." The time is in your saved time zone, with its abbreviation. If the reset is on another day, the line names the day, for example "Mon 4 Jan, 15:00 CET". A routine's run doesn't wait if the routine runs again before the reset, unless a webhook call or an email started it.</li>
   <li><strong>Overloads and rate limits</strong> are retried, not failed over.</li>
 </ul>
 <p>Turn failover off for a bot to keep it on its own account.</p>
