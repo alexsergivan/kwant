@@ -190,14 +190,32 @@ fn browser_step(t: &RunningTurn) -> Option<Step> {
     (step.sends || outward(&step.name, &step.args)).then_some(step)
 }
 
+/// The chat's notice for a reply that isn't continued: Retry resends the message.
+pub fn interrupted_line(t: &RunningTurn) -> String {
+    let why = if t.memory_ran_out { ", probably because the computer ran out of memory" } else { "" };
+    format!("This reply from {} was interrupted by a restart{why}. Send your message again to retry.", t.kwant_name)
+}
+
+/// [`interrupted_line`] in Needs you, where a row shows only the first 120 characters.
+pub fn interrupted_ask(t: &RunningTurn) -> String {
+    let why = if t.memory_ran_out { ": the computer probably ran out of memory" } else { " when kwant restarted" };
+    format!("{}'s reply was cut off{why}. Retry in the chat sends your message again.", t.kwant_name)
+}
+
 /// The chat notice and Needs-you line when the cut-off step reaches outside: what stopped, why
 /// it isn't continued, and the one action (tell the bot in the chat).
 pub fn outward_line(t: &RunningTurn, step: &Step) -> String {
+    let (name, step) = (&t.kwant_name, tool_words::doing(&step.name, None));
+    if t.memory_ran_out {
+        return format!(
+            "{name}'s reply was cut off in the middle of {step}, which may already have gone out: the computer probably ran out \
+             of memory, so kwant restarted. kwant won't run that step again by itself. Check whether it went out, then tell {name} \
+             in the chat whether to do it again."
+        );
+    }
     format!(
         "{name}'s reply was cut off when kwant restarted, in the middle of {step}, which may already have gone out. \
-         kwant won't run it again by itself. Check whether it went out, then tell {name} in the chat whether to do it again.",
-        name = t.kwant_name,
-        step = tool_words::doing(&step.name, None),
+         kwant won't run it again by itself. Check whether it went out, then tell {name} in the chat whether to do it again."
     )
 }
 
@@ -216,6 +234,10 @@ fn step_line(s: &Step) -> String {
 /// How the note in [`prompt`] begins and ends.
 const NOTE_HEAD: &str = "[kwnt restarted while you were working on the message below";
 const NOTE_TAIL: &str = "\nThen finish the person's request.]";
+
+/// The note's last line when memory probably ran out: the same work, all at once, would end the same way.
+const MEMORY_NOTE: &str = "\n- kwnt probably restarted because the computer ran out of memory. The programs that used it up may have been yours or \
+     another chat's. Start fewer programs at once this time. For example, run checks one after another instead of all together.";
 
 /// The request in a continuation's [`prompt`]; `None` for any other prompt.
 pub(super) fn request(prompt: &str) -> Option<&str> {
@@ -256,6 +278,9 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
             ));
         }
     }
+    if t.memory_ran_out {
+        note.push_str(MEMORY_NOTE);
+    }
     note.push_str(NOTE_TAIL);
     Some(format!("{note}\n\n{original}"))
 }
@@ -274,6 +299,20 @@ pub fn cut_off_step(t: &RunningTurn) -> Option<String> {
 /// brackets; a step that doesn't change anything needs no checking, so the bot just carries on.
 pub fn note_text(t: &RunningTurn) -> String {
     let name = &t.kwant_name;
+    if t.memory_ran_out {
+        let begins = format!("The computer probably ran out of memory, so kwant restarted while {name} was replying");
+        return match cut_off(t) {
+            Some(step) if step.read_only => format!(
+                "{begins}, in the middle of {}. That step doesn't change anything, so {name} is carrying on.",
+                tool_words::doing(&step.name, None)
+            ),
+            Some(step) => format!(
+                "{begins}, in the middle of {}. {name} is continuing now and checks first whether that step already took effect.",
+                tool_words::doing(&step.name, None)
+            ),
+            None => format!("{begins}. {name} is continuing now."),
+        };
+    }
     match cut_off(t) {
         Some(step) if step.read_only => format!(
             "kwant restarted while {name} was replying, in the middle of {}. That step doesn't change anything, so {name} is carrying on.",
@@ -545,6 +584,69 @@ mod tests {
                 assert!(line.ends_with(&question), "{line}");
             }
         }
+    }
+
+    fn out_of_memory(steps: &[Step]) -> RunningTurn {
+        RunningTurn { memory_ran_out: true, ..turn(steps, None) }
+    }
+
+    #[test]
+    fn after_memory_ran_out_the_chat_note_says_so() {
+        assert_eq!(
+            note_text(&out_of_memory(&[step("Bash", false)])),
+            "The computer probably ran out of memory, so kwant restarted while Ben was replying, in the middle of running a command. \
+             Ben is continuing now and checks first whether that step already took effect."
+        );
+        assert_eq!(
+            note_text(&out_of_memory(&[step("WebFetch", false)])),
+            "The computer probably ran out of memory, so kwant restarted while Ben was replying, in the middle of opening a page. \
+             That step doesn't change anything, so Ben is carrying on."
+        );
+        assert_eq!(note_text(&out_of_memory(&[])), "The computer probably ran out of memory, so kwant restarted while Ben was replying. Ben is continuing now.");
+    }
+
+    #[test]
+    fn after_memory_ran_out_the_line_that_asks_to_check_says_so_and_keeps_its_question() {
+        let t = out_of_memory(&[step("mcp__slack__send_message", false)]);
+        let line = outward_line(&t, &cut_off_outward(&t).unwrap());
+        assert_eq!(
+            line,
+            "Ben's reply was cut off in the middle of sending a message on Slack, which may already have gone out: the computer probably \
+             ran out of memory, so kwant restarted. kwant won't run that step again by itself. Check whether it went out, then tell Ben \
+             in the chat whether to do it again."
+        );
+        let row = crate::server::stopped::title(&line, 120);
+        assert!(row.ends_with("Check whether it went out, then tell Ben in the chat whether to do it again."), "{row}");
+        // Needs you keeps at most 320 characters: a bot's name of 20 letters fits
+        let long = RunningTurn { kwant_name: "N".repeat(20), ..t };
+        assert!(outward_line(&long, &cut_off_outward(&long).unwrap()).chars().count() <= 320);
+    }
+
+    #[test]
+    fn after_memory_ran_out_a_reply_that_does_not_go_on_says_so_in_both_places() {
+        let (plain, memory) = (turn(&[], Some(true)), RunningTurn { resumed: Some(true), ..out_of_memory(&[]) });
+        assert_eq!(interrupted_line(&plain), "This reply from Ben was interrupted by a restart. Send your message again to retry.");
+        assert_eq!(interrupted_ask(&plain), "Ben's reply was cut off when kwant restarted. Retry in the chat sends your message again.");
+        assert_eq!(
+            interrupted_line(&memory),
+            "This reply from Ben was interrupted by a restart, probably because the computer ran out of memory. Send your message again to retry."
+        );
+        let ask = interrupted_ask(&memory);
+        assert_eq!(ask, "Ben's reply was cut off: the computer probably ran out of memory. Retry in the chat sends your message again.");
+        assert_eq!(crate::server::stopped::title(&ask, 120), ask, "a row shows all of it");
+    }
+
+    /// The bot's note gets one more line, before its end; the person's message is found in both.
+    #[test]
+    fn after_memory_ran_out_the_bot_is_told_to_start_fewer_programs() {
+        for steps in [vec![], vec![step("Bash", true), step("Bash", false)]] {
+            let (plain, memory) = (prompt(&turn(&steps, None)).unwrap(), prompt(&out_of_memory(&steps)).unwrap());
+            assert!(!plain.contains("memory"), "{plain}");
+            assert_eq!(memory, plain.replacen(NOTE_TAIL, &format!("{MEMORY_NOTE}{NOTE_TAIL}"), 1));
+            assert_eq!(request(&plain), Some("post the launch note"));
+            assert_eq!(request(&memory), Some("post the launch note"));
+        }
+        assert!(MEMORY_NOTE.contains("Start fewer programs at once"));
     }
 
     /// 33n: the model still gets the exact tool names in its bracketed note.
