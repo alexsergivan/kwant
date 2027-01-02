@@ -1,7 +1,8 @@
 //! Waiting on the person (F10): claude's own `AskUserQuestion` lands in the questions table, a
-//! turn that ends waiting on the person gets one reminder later, the person writing or answering
-//! cancels it, and `GET /api/waiting` (person-only) lists what waits. A fake claude CLI on PATH
-//! answers as the bot named in its system prompt ("You are <name>, …") from `$KWNT_TEST_BEHAVE/<name>`;
+//! turn that ends waiting on the person gets one reminder later, answering or the person writing
+//! cancels it (a card that stays open keeps it), and `GET /api/waiting` (person-only) lists what
+//! waits. A fake claude CLI on PATH answers as the bot named in its system prompt ("You are <name>, …")
+//! from `$KWNT_TEST_BEHAVE/<name>`;
 //! a first line "ASK:<question>" makes it call `AskUserQuestion` (choices Yes / No) before it
 //! replies with the rest. Its own test binary: it changes PATH.
 
@@ -449,38 +450,146 @@ async fn a_card_leaves_blocked_lines_other_bots_and_other_chats_alone() {
     assert!(away_rows(&env, &b).await.iter().any(|r| r["id"] == blocked.as_str()));
 }
 
-/// one-nudge-per-message: a card stands in only while it still waits itself. The person wrote to
-/// another bot in the chat, which ends the card's wait but leaves the card open: what its bot asks
-/// next still gets its one reminder.
+/// one-nudge-per-message: a card stands in only while it still waits itself. An older kwnt ended the
+/// card's wait when the person wrote to another bot in the chat, and left the card open: what its bot
+/// asks next still gets its one reminder.
 #[tokio::test]
 async fn a_card_whose_wait_ended_does_not_silence_the_next_question() {
     let env = setup().await;
-    let (a, b) = (add_bot(&env, "Lead12").await, add_bot(&env, "Mate12").await);
-    let (s, c) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "press", "lead_kwant_id": a, "member_kwants": [b]})), None).await;
-    assert!(s.is_success(), "{s} {c}");
-    let channel = c["id"].as_str().unwrap();
-    let here = (Some(channel), None);
+    let (a, _, channel) = desk(&env, "press", ("Lead12", "Mate12")).await;
+    let here = (Some(channel.as_str()), None);
     let card = waits(&env, &a, here, "Use the office printer?", true, 1).await;
-
-    let send = json!({"channel_id": channel, "prompt": "@Mate12 tidy the paper tray", "sender_id": "user"});
-    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(send), None).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    settle(&env).await;
-    let card = env.state.db.get_waiting(&card).await.unwrap().unwrap();
-    assert_eq!(card.status, "closed", "the person wrote here");
+    let card = env.state.db.close_waiting_item(&card).await.unwrap().unwrap();
     let question = env.state.db.get_question(card.question_id.as_deref().unwrap()).await.unwrap().unwrap();
-    assert_eq!(question.status, "open", "the message was for another bot");
+    assert_eq!(question.status, "open");
 
     let asked = waits(&env, &a, here, "Which week should I chart?", false, 1).await;
     let mut events = env.state.event_sender.subscribe();
     assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1);
     assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
-    let msgs = messages(&env, channel).await;
+    let msgs = messages(&env, &channel).await;
     assert_eq!(reminders(&msgs), 1);
     let r = msgs.iter().find(|m| meta(m)["kind"] == "waiting_reminder").unwrap();
     assert!(r.text.contains("Which week should I chart?"), "{}", r.text);
     assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
     assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
+}
+
+/// A channel with bots named `names`, the first its lead: `(lead, mate, channel)`.
+async fn desk(env: &Env, channel: &str, names: (&str, &str)) -> (String, String, String) {
+    let (a, b) = (add_bot(env, names.0).await, add_bot(env, names.1).await);
+    let (s, c) = call(&env.app, "POST", "/api/channels", Some(json!({"name": channel, "lead_kwant_id": a, "member_kwants": [b]})), None).await;
+    assert!(s.is_success(), "{s} {c}");
+    (a, b, c["id"].as_str().unwrap().to_string())
+}
+
+/// The person writes `prompt` in `place` (`channel_id` or `thread_id`) and the turn runs to its end.
+async fn say_in(env: &Env, place: (&str, &str), prompt: &str) {
+    let mut send = json!({"prompt": prompt, "sender_id": "user"});
+    send[place.0] = json!(place.1);
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(send), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(env).await;
+}
+
+/// The question behind waiting item `id`.
+async fn question_of(env: &Env, id: &str) -> kwnt::db::questions::Question {
+    let qid = env.state.db.get_waiting(id).await.unwrap().unwrap().question_id.unwrap();
+    env.state.db.get_question(&qid).await.unwrap().unwrap()
+}
+
+/// an-open-card-keeps-its-reminder: the person writes something else where a card waits. The card stays
+/// open and keeps its one reminder, a day after that message. What the bot asked without a card ends.
+#[tokio::test]
+async fn an_open_card_keeps_its_one_reminder_when_the_person_writes_something_else() {
+    let env = setup().await;
+    let (a, b, channel) = desk(&env, "paper", ("Lead21", "Mate21")).await;
+    let here = (Some(channel.as_str()), None);
+    let card = waits(&env, &a, here, "Use the office printer?", true, 1).await;
+    let plain = waits(&env, &b, here, "Which font should I use?", false, 1).await;
+    let mut events = env.state.event_sender.subscribe();
+    say_in(&env, ("channel_id", &channel), "@Mate21 tidy the paper tray").await;
+    assert_eq!(question_of(&env, &card).await.status, "open", "the message was for another bot");
+    assert!(reasons_for(&mut events, &card).is_empty(), "the card still waits");
+    assert_eq!(env.state.db.get_waiting(&plain).await.unwrap().unwrap().status, "closed");
+
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(23)).await, 0, "a day after they wrote, not after the card");
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 1);
+    // Written past again: it was reminded of, and never is a second time
+    say_in(&env, ("channel_id", &channel), "@Mate21 and the ink").await;
+    assert_eq!(waiting::run_due(&env.state, tomorrow() + Hours::hours(48)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &channel).await;
+    assert!(texts.len() == 1 && texts[0].contains("Use the office printer?"), "{texts:?}");
+}
+
+/// an-open-card-keeps-its-reminder: of two cards in one chat, the answered one is done and the other
+/// keeps its reminder, when the person wrote something else first.
+#[tokio::test]
+async fn of_two_cards_only_the_open_one_keeps_its_reminder() {
+    let env = setup().await;
+    let (a, _, channel) = desk(&env, "cards", ("Lead22", "Mate22")).await;
+    let here = (Some(channel.as_str()), None);
+    let done = waits(&env, &a, here, "Use the office printer?", true, 1).await;
+    waits(&env, &a, here, "Order more ink?", true, 1).await;
+    say_in(&env, ("channel_id", &channel), "@Mate22 tidy the paper tray").await;
+    let q = question_of(&env, &done).await;
+    let mut events = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"choice": 0})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(&env).await;
+    assert_eq!(reasons_for(&mut events, &done), [json!(waiting::REASON_ANSWERED)]);
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 1);
+    let texts = reminder_texts(&env, &channel).await;
+    assert!(texts.len() == 1 && texts[0].contains("Order more ink?"), "{texts:?}");
+}
+
+/// an-open-card-keeps-its-reminder: an answer the person types, or taps in Telegram, closes the card
+/// and its entry: no reminder.
+#[tokio::test]
+async fn a_card_answered_by_typing_or_in_telegram_sends_no_reminder() {
+    let env = setup().await;
+    for (name, typed) in [("Typed23", true), ("Phone24", false)] {
+        let bot = add_bot(&env, name).await;
+        let card = waits(&env, &bot, (None, Some(&bot)), "Use the office printer?", true, 1).await;
+        let q = question_of(&env, &card).await;
+        let mut events = env.state.event_sender.subscribe();
+        if typed {
+            say_to(&env, &bot, "Yes").await;
+        } else {
+            assert!(kwnt::server::questions::answer_via(&env.state, &q.id, "Yes", Some("telegram")).await.is_some());
+            settle(&env).await;
+        }
+        assert_eq!(question_of(&env, &card).await.status, "answered", "{name}");
+        assert_eq!(reasons_for(&mut events, &card), [json!(waiting::REASON_ANSWERED)], "{name}");
+        assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 0, "{name}");
+        assert!(reminder_texts(&env, &bot).await.is_empty(), "{name}");
+    }
+}
+
+/// an-open-card-keeps-its-reminder: the same in a conversation of its own, where what the person
+/// types goes to the bot and never answers its card.
+#[tokio::test]
+async fn an_open_card_in_a_thread_keeps_its_reminder() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Side25").await;
+    let thread = env.state.db.create_thread(&bot, "Printers", "chat", None, "user").await.unwrap().id;
+    let place = QuestionPlace { kwant_id: bot.clone(), thread_id: Some(thread.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Use the office printer?", &["Yes".into(), "No".into()]).await.unwrap();
+    let item = NewWaitingItem {
+        kwant_id: bot,
+        channel_id: None,
+        direct_kwant_id: None,
+        thread_id: Some(thread.clone()),
+        question_id: Some(q.id),
+        message_id: None,
+        question: q.question,
+        due_at: Some(Utc::now() + Hours::hours(1)),
+    };
+    let card = env.state.db.add_waiting(&item).await.unwrap().unwrap().id;
+    say_in(&env, ("thread_id", &thread), "Is there any ink left?").await;
+    assert_eq!(question_of(&env, &card).await.status, "open");
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(23)).await, 0);
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 1);
 }
 
 /// The texts of the reminders in `bot`'s direct chat, oldest first.

@@ -6545,7 +6545,8 @@ async fn send_chat_routed(
     }
     // two-quick-messages-one-bot: their next message may belong to this one
     let mut sent = payload.channel_id.as_deref().filter(|_| from_person).map(|chat| state.turns.note_sent(chat, &payload.sender_id, payload.source.as_deref()));
-    // The person wrote here: the bots waiting on them in this chat don't need to remind them
+    // The person wrote here: the bots waiting on them in this chat don't need to remind them, except
+    // of a card that stays open
     super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
     if let Some(chat) = payload.channel_id.as_deref().or(payload.kwant_id.as_deref()) {
