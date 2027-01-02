@@ -18,3 +18,6 @@ test('no aria-label, title or JSX text says "Needs attention" (comments and old 
   }
   assert.deepEqual(hits, []);
 });
+
+// RED PROOF, never merge (page-tests-in-two-jobs)
+test('red proof: half 1 fails on purpose', () => assert.fail('red proof'));
