@@ -672,25 +672,33 @@ pub fn runs_own_upload(command: &str) -> bool {
 }
 
 fn runs_upload(command: &str, depth: usize) -> bool {
-    any_uploads(&Reader { chars: command.chars().collect(), at: 0 }.parts(None, depth), depth)
+    let mut any = false;
+    each_run(command, depth, &mut |words| any |= statement_uploads(words, depth));
+    any
 }
 
-fn any_uploads(parts: &[Part], depth: usize) -> bool {
-    parts.iter().any(|part| {
+/// Gives `see` each command that `command` runs, from its program on: not one that is only a text
+/// ([`BEFORE_A_TEXT`]) or has `DRY_RUN=1` in front.
+fn each_run(command: &str, depth: usize, see: &mut dyn FnMut(&[Word])) {
+    each_run_in(&Reader { chars: command.chars().collect(), at: 0 }.parts(None, depth), see);
+}
+
+fn each_run_in(parts: &[Part], see: &mut dyn FnMut(&[Word])) {
+    for part in parts {
         let mut words = &part.words[..];
         let mut only_text = false;
         while !words.is_empty() {
             let (statement, rest) = first_statement(words);
             words = rest;
             let (before, command) = statement.split_at(program_at(statement));
-            if !only_text && !before.iter().any(|w| dry_run(&w.text)) && statement_uploads(command, depth) {
-                return true;
+            if !only_text && !before.iter().any(|w| dry_run(&w.text)) {
+                see(command);
             }
             let last = statement.iter().rfind(|w| !w.text.starts_with('-'));
             only_text = last.is_some_and(|w| !w.quoted && BEFORE_A_TEXT.contains(&name(w)));
         }
-        any_uploads(&part.inner, depth)
-    })
+        each_run_in(&part.inner, see);
+    }
 }
 
 /// Whether `word` is `DRY_RUN=1` or the like.
@@ -703,20 +711,33 @@ fn dry_run(word: &str) -> bool {
 fn statement_uploads(words: &[Word], depth: usize) -> bool {
     let Some((program, args)) = words.split_first() else { return false };
     let args: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-    let script = if SHELLS.contains(&name(program)) {
-        if let Some(at) = args.iter().position(|a| ["-c", "-lc", "-ec"].contains(a)) {
-            return depth < MAX_DEPTH && args.get(at + 1).is_some_and(|code| runs_upload(code, depth + 1));
-        }
-        prod_floor::first_operand(&args, &["-o", "+o", "-O", "+O"])
-    } else {
-        let by_path = program.text.contains('/') || [".sh", ".py", ".rb", ".js"].iter().any(|end| program.text.ends_with(end));
-        prod_floor::interpreter_script(name(program), &args).or(by_path.then_some(program.text.as_str()))
-    };
-    let nothing = |(i, a): (usize, &&str)| {
+    if let Some(code) = shell_code(program, &args) {
+        return depth < MAX_DEPTH && runs_upload(code, depth + 1);
+    }
+    script_run(program, &args).is_some_and(|s| !s.ends_with('…') && named_for_going_out(s) && !only_parses(name(program), &args, s))
+        && !puts_nothing_out(&args)
+}
+
+/// The code of `bash -c '…'`.
+fn shell_code<'a>(program: &Word, args: &[&'a str]) -> Option<&'a str> {
+    let at = args.iter().position(|a| ["-c", "-lc", "-ec"].contains(a)).filter(|_| SHELLS.contains(&name(program)))?;
+    Some(args.get(at + 1).copied().unwrap_or(""))
+}
+
+/// The script a command runs: `bash x.sh`, `python3 x.py`, `./x.sh`.
+fn script_run<'a>(program: &'a Word, args: &[&'a str]) -> Option<&'a str> {
+    if SHELLS.contains(&name(program)) {
+        return prod_floor::first_operand(args, &["-o", "+o", "-O", "+O"]);
+    }
+    let by_path = program.text.contains('/') || [".sh", ".py", ".rb", ".js"].iter().any(|end| program.text.ends_with(end));
+    prod_floor::interpreter_script(name(program), args).or(by_path.then_some(program.text.as_str()))
+}
+
+/// Whether an argument says that nothing goes out ([`NOTHING_GOES_OUT`], [`NOTHING_ALONE`]).
+fn puts_nothing_out(args: &[&str]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
         NOTHING_GOES_OUT.contains(a) || (NOTHING_ALONE.contains(a) && args.get(i + 1).is_none_or(|next| next.starts_with('-')))
-    };
-    script.is_some_and(|s| !s.ends_with('…') && named_for_going_out(s) && !only_parses(name(program), &args, s))
-        && !args.iter().enumerate().any(nothing)
+    })
 }
 
 /// Whether the flags before `script` only have it parsed: `bash -n`, `bash -x -n`, `node -c`, `ruby -wc`.
@@ -735,6 +756,78 @@ pub fn going_out_words(text: &str) -> Vec<String> {
     let goes_out = |w: &String| w == "push" || PUT_OUT_WORDS.contains(&w.as_str()) || prod_floor::SHIP_WORDS.contains(&w.as_str());
     let names = text.split_whitespace().filter(|t| *t == "push" || named_for_going_out(t));
     names.flat_map(|t| prod_floor::words(t.rsplit('/').next().unwrap_or(t))).filter(goes_out).collect()
+}
+
+/// Programs that run a task or a file they are given, besides the scripts [`script_run`] knows:
+/// "npm run publish", "npx tsx tools/publish.ts", "docker exec app ./upload.sh". A program held in a
+/// variable is one too: "$PY tools/upload.py".
+const RUNNERS: &[&str] = &[
+    "npm", "npx", "pnpm", "yarn", "bun", "bunx", "deno", "tsx", "uv", "uvx", "poetry", "pipenv", "twine", "cargo", "gem", "composer", "php", "perl",
+    "docker", "podman", "docker-compose", "butler", "source", ".",
+];
+
+/// ...and words after one that say it runs none of what it names next: "npm install upload-kit", "uv
+/// run ruff check tools/upload.py".
+const RUNS_NONE: &[&str] = &[
+    "install", "add", "i", "remove", "uninstall", "build", "cp", "tag", "logs", "view", "test", "lint", "check", "fmt", "format", "black", "ruff", "mypy",
+    "eslint", "prettier", "tsc", "pytest", "jest", "vitest",
+];
+
+/// Programs that run each task they are given, whatever its name: "make build upload".
+const MAKERS: &[&str] = &["make", "just", "task", "mage", "rake"];
+
+/// The words for putting something out ([`going_out_words`]) in what `command` runs, not in what it
+/// only names: none in "git add tools/upload.py", "git commit -m 'Fix the upload'" or
+/// "python3 tools/upload.py --dry-run".
+pub fn going_out_runs(command: &str) -> Vec<String> {
+    runs_out(command, 0)
+}
+
+fn runs_out(command: &str, depth: usize) -> Vec<String> {
+    let mut kinds = Vec::new();
+    each_run(command, depth, &mut |words| kinds.extend(statement_runs_out(words, depth)));
+    kinds
+}
+
+fn statement_runs_out(words: &[Word], depth: usize) -> Vec<String> {
+    let Some((program, rest)) = words.split_first() else { return Vec::new() };
+    let args: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
+    let runs = name(program);
+    if let Some(code) = shell_code(program, &args) {
+        return if depth < MAX_DEPTH { runs_out(code, depth + 1) } else { Vec::new() };
+    }
+    let script = script_run(program, &args);
+    let maker = MAKERS.contains(&runs);
+    if puts_nothing_out(&args) || args.iter().any(|a| dry_run(a)) || script.is_some_and(|s| only_parses(runs, &args, s)) || (maker && args.contains(&"-n")) {
+        return Vec::new();
+    }
+    match runs {
+        "git" => {
+            let push = match prod_floor::first_operand(&args, &["-C", "-c", "--git-dir", "--work-tree", "--namespace"]) {
+                Some("push") => !args.contains(&"-n"),
+                Some("ftp" | "subtree" | "lfs") => args.contains(&"push"),
+                _ => false,
+            };
+            return if push { vec!["push".into()] } else { Vec::new() };
+        }
+        // What it runs over there
+        "ssh" => {
+            let host = prod_floor::first_operand(&args, &["-p", "-i", "-l", "-o", "-F", "-J"]);
+            let there = args.iter().position(|a| Some(*a) == host).map_or(String::new(), |at| args[at + 1..].join(" "));
+            return if depth < MAX_DEPTH { runs_out(&there, depth + 1) } else { Vec::new() };
+        }
+        _ => {}
+    }
+    // A quoted word is a text, and one with a path or an ending is a file, which only a runner runs
+    let words = rest.iter().filter(|w| !w.quoted && !w.text.starts_with('-')).map(|w| w.text.as_str());
+    let named: Vec<&str> = if maker || script.is_some() {
+        words.filter(|w| !w.contains(['/', '.'])).chain(script).collect()
+    } else if RUNNERS.contains(&runs) || runs.starts_with('$') {
+        words.take_while(|w| !RUNS_NONE.contains(w)).collect()
+    } else {
+        Vec::new()
+    };
+    going_out_words(&named.join(" "))
 }
 
 fn named_for_going_out(script: &str) -> bool {
